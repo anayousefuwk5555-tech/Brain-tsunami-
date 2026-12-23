@@ -1,0 +1,170 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Brain Tsunami Explorer</title>
+<meta name="claude:search" content="A dark, browser-only research tool for denoising multi-channel ECoG recordings with SVD-Hankel Singular Spectrum Analysis. Users load a CSV or synthetic sample, compare waveforms, channel-time maps, scree plots and methods, and export cleaned data. Educational, not for diagnosis.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{color-scheme:dark;--bg:#081225;--p:#111d33;--l:#283752;--t:#e6edf7;--m:#94a3b8;--c:#2dd4bf;--a:#f5a524;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}body{margin:0;background:var(--bg);color:var(--t);font:14px/1.55 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:16px}h1{font:600 30px/1.15 Georgia,serif;margin:8px 0 4px}h3{margin:14px 0 6px}
+.warn{background:#2a2113;color:#ffd58a;text-align:center;padding:5px}
+section{background:var(--p);border:1px solid var(--l);border-radius:8px;padding:12px;margin:12px 0}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:end}label{display:grid;gap:2px;color:var(--m)}
+button,select,input[type=number]{background:#1a2945;color:var(--t);border:1px solid var(--l);border-radius:5px;padding:6px 10px;font:inherit}
+button{cursor:pointer}button[aria-pressed=true]{border-color:var(--c);color:var(--c)}button:disabled{opacity:.4}
+input[type=range]{accent-color:var(--c);width:150px}
+#drop{flex:1;min-width:220px;border:1px dashed var(--c);border-radius:8px;padding:12px;cursor:pointer}#drop.on{background:#123044}
+canvas{width:100%;display:block;touch-action:pan-y}a{color:var(--c)}small,.m{color:var(--m)}
+.x{overflow-x:auto}table{border-collapse:collapse;width:100%}td,th{padding:5px 8px;border-bottom:1px solid var(--l);text-align:right}td:first-child,th:first-child{text-align:left}
+#tip{position:fixed;display:none;background:#020817;border:1px solid var(--l);padding:5px 8px;border-radius:5px;pointer-events:none;white-space:pre;font-size:12px;z-index:5}
+</style></head><body>
+<div class="warn">Research &amp; Educational Tool — Not for Clinical Diagnosis.</div>
+<main>
+<h1>Brain Tsunami Explorer</h1>
+<div class="m">Decoding Brain Tsunamis: A Baseline-Corrected Singular Spectrum Analysis (SVD-Hankel) Framework for Multi-Channel ECoG Signals. Team Decomposed, Cairo University Faculty of Engineering.</div>
+<section><div class="row">
+<div id="drop" tabindex="0" role="button">Drop a CSV here or click to choose<br><small>One column per electrode, optional time column. Read in your browser, never uploaded. Warns above 20 MB.</small></div>
+<input id="file" type="file" accept=".csv,.tsv,.txt" hidden>
+<label>Sampling rate (Hz)<input id="fs" type="number" value="250" min="1" style="width:100px"></label>
+<label>Voltage units<select id="unit"><option value="1000">V</option><option value="1" selected>mV</option><option value="0.001">µV</option></select></label>
+<button id="sample">Load Sample 6-Channel ECoG + CSD</button></div>
+<div id="msg" role="status" style="white-space:pre-line;margin-top:8px"></div></section>
+<section><div class="row">
+<button id="off" aria-pressed="true">Offline Batch</button><button id="cau" aria-pressed="false">Causal Sliding-Window</button>
+<label>Electrode<select id="ch"></select></label>
+<label><span>Baseline window <b id="vB"></b> s</span><input id="B" type="range" min="10" max="90" value="50"></label>
+<label><span>Hankel window L <b id="vL"></b></span><input id="L" type="range" min="15" max="60" value="45"></label>
+<label><span>Rank r <b id="vr"></b></span><input id="r" type="range" min="1" max="10" value="4"></label>
+<button id="auto">Auto Rank (Gavish-Donoho)</button>
+<label id="fz" style="display:none"><span><input id="freeze" type="checkbox" checked> Freeze baseline on large excursions</span></label>
+</div><p id="mode" class="m" style="margin:8px 0 0"></p></section>
+<div class="row" id="tabs"></div>
+<section data-t="Waveforms">
+<div class="row"><span style="color:#8b98ac">━ Raw</span><span style="color:var(--c)">━ Denoised</span><span style="color:var(--a)">┅ Baseline</span><span id="lt">┅ Ground truth</span>
+<label><span><input id="cmp" type="checkbox" checked> Before/After divider (drag it)</span></label></div>
+<canvas id="wave" aria-label="Raw versus denoised waveform in mV against time"></canvas>
+<div class="row"><label>Zoom: span (s)<input id="span" type="range" min="30"></label><label>Scroll: start (s)<input id="start" type="range" min="0"></label></div>
+<p id="met"></p></section>
+<section data-t="Channel-time map"><h3>2D Spatiotemporal Channel-Time Map</h3><small>Electrode (vertical) by time (horizontal). Cyan is negative, amber positive, on one shared scale <span id="scale"></span>. Raw values keep their DC offsets and may saturate.</small><div id="maps"></div></section>
+<section data-t="Scree plot"><h3 id="sh"></h3><canvas id="scree" aria-label="Singular values, cumulative energy and Gavish-Donoho threshold"></canvas><p id="st"></p></section>
+<section data-t="Method comparison"><h3>Method comparison (synthetic sample only)</h3><div class="x" id="tbl"></div></section>
+<section data-t="Math and scope">
+<h3>Singular Spectrum Analysis</h3><p>Each 1 Hz series is embedded in a Hankel matrix H (L × K, K = T − L + 1), decomposed as H = UΣVᵀ, truncated to rank r and returned to a series by anti-diagonal averaging (Broomhead &amp; King, 1986; Golyandina, Nekrutkin &amp; Zhigljavsky, 2001). Batch mode uses one-sided Jacobi SVD.</p>
+<h3>Gavish-Donoho threshold</h3><p>τ = ω(β)·median(σ), β = min(L,K)/max(L,K), ω(β) = 0.56β³ − 0.95β² + 1.82β + 1.43. It was derived for matrices with independent white noise. Hankel entries repeat along anti-diagonals and filtered ECoG noise need not be white, so treat it here as a heuristic.</p>
+<h3>Causal mode</h3><p>Each output uses only the last L samples: an L × 1 s buffer (45 s by default) holds an inner Hankel of ⌊L/2⌋ rows. The newest sample is projected onto the top-r subspace, found by warm-started subspace iteration on HHᵀ. End-point estimates are noisier than batch ones. The 1 s block median adds up to 1 s delay. The optional baseline freeze skips samples more than 6 median absolute deviations from baseline, for at most 240 s.</p>
+<h3>Scope</h3><p>Offline mode assumes the first seconds of a recording are pre-onset rest. TPS/WLS wavefront velocity needs a 2D non-collinear electrode grid, where the affine block [1, x, y] has rank(Aₚ) = 3. A 1D six-electrode strip gives rank(Aₚ) = 2, so velocity is not estimated. Blind source separation is not implemented.</p>
+<h3>Resources</h3><p>PDF report: link to be added. Google Colab notebook: link to be added. Data source: <a href="https://openneuro.org/datasets/ds004944" target="_blank" rel="noopener">OpenNeuro ds004944</a>. The built-in sample is synthetic and is not taken from that dataset.</p></section>
+<button id="dl">Download Cleaned CSV</button> <small id="dm">1 Hz, baseline-corrected, in mV.</small>
+</main><div id="tip"></div>
+<script>
+const $=i=>document.getElementById(i),F=a=>Float64Array.from(a),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+let D,Y,key,R=[],causal=false,split=.5,tab='Waveforms',run=0,SV;
+const med=a=>{const s=F(a).sort(),n=s.length;return n?(s[(n-1)>>1]+s[n>>1])/2:0};
+const dot=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=a[i]*b[i];return s};
+function down(x,fs,k){const T=Math.floor(x.length/fs+1e-9),o=new Float64Array(T);for(let t=0;t<T;t++)o[t]=med(x.subarray(Math.floor(t*fs),Math.floor((t+1)*fs)))*k;return o}
+/* one-sided (Hestenes) Jacobi on rows: A = Rᵀ W */
+function jac(W){const m=W.length,R=W.map((_,i)=>{const e=new Float64Array(m);e[i]=1;return e});
+const eps=1e-26*W.reduce((s,w)=>s+dot(w,w),0);
+const rot=(a,b,c,s)=>{for(let i=0;i<a.length;i++){const x=a[i],y=b[i];a[i]=c*x-s*y;b[i]=s*x+c*y}};
+for(let sw=0,go=true;go&&sw<30;sw++){go=false;for(let p=0;p<m-1;p++)for(let q=p+1;q<m;q++){const a=dot(W[p],W[p]),b=dot(W[q],W[q]),g=dot(W[p],W[q]);if(a<=eps||b<=eps||Math.abs(g)<=1e-11*Math.sqrt(a*b))continue;go=true;const z=(b-a)/(2*g),t=(z<0?-1:1)/(Math.abs(z)+Math.sqrt(1+z*z)),c=1/Math.sqrt(1+t*t);rot(W[p],W[q],c,c*t);rot(R[p],R[q],c,c*t)}}
+const n=W.map(w=>Math.sqrt(dot(w,w))),o=n.map((_,i)=>i).sort((a,b)=>n[b]-n[a]);return{W,R,o,s:o.map(i=>n[i])}}
+function hsvd(x,L){const l=Math.max(1,Math.min(L,x.length-L+1)),k=x.length-l+1;return jac(Array.from({length:l},(_,i)=>x.slice(i,i+k)))}
+function ssa(x,L,r){const n=x.length,S=hsvd(x,L),l=S.W.length,k=S.W[0].length,o=new Float64Array(n);
+for(const i of S.o.slice(0,r))for(let a=0;a<l;a++){const u=S.R[i][a],w=S.W[i];for(let j=0;j<k;j++)o[a+j]+=u*w[j]}
+for(let t=0;t<n;t++)o[t]/=Math.min(t+1,l,k,n-t);return o}
+function cssa(y,L,r){const l=Math.floor(L/2),K=L-l+1,o=new Float64Array(y.length).fill(NaN);r=Math.min(r,l);
+let V=Array.from({length:r},(_,i)=>F({length:l}).map((_,j)=>Math.sin((i+1)*(j+1)*1.7+i)));
+for(let t=L-1;t<y.length;t++){const s=t-L+1,G=Array.from({length:l},()=>new Float64Array(l));
+for(let a=0;a<l;a++)for(let b=a;b<l;b++){let v=0;for(let j=0;j<K;j++)v+=y[s+a+j]*y[s+b+j];G[a][b]=G[b][a]=v}
+for(let it=t===L-1?40:5;it--;){const N=[];for(const v of V){let z=Float64Array.from(G,g=>dot(g,v));if(dot(z,z)<1e-24)z=v.slice();for(const q of N){const d=dot(z,q);for(let i=0;i<l;i++)z[i]-=d*q[i]}const m=Math.sqrt(dot(z,z));N.push(m>1e-12?z.map(c=>c/m):z.fill(0))}V=N}
+const h=y.subarray(t-l+1,t+1);o[t]=V.reduce((a,v)=>a+v[l-1]*dot(v,h),0)}return o}
+function cbase(y,W,freeze){const b=[],o=new Float64Array(y.length);let thr=Infinity,held=0;
+for(let t=0;t<y.length;t++){if(freeze&&t===W){const m=med(b);thr=Math.max(6*med(b.map(v=>Math.abs(v-m))),1e-6)}
+const far=t>=W&&Math.abs(y[t]-o[t-1])>thr;if(far&&held<240)held++;else{b.push(y[t]);if(b.length>W)b.shift();if(!far)held=0}o[t]=med(b)}return o}
+function butter(x){const k=Math.tan(Math.PI*.05),n=1/(1+Math.SQRT2*k+k*k),b=k*k*n,a1=2*(k*k-1)*n,a2=(1-Math.SQRT2*k+k*k)*n;
+const f=s=>{let x1=s[0],x2=s[0],y1=s[0],y2=s[0];return s.map(v=>{const y=b*(v+2*x1+x2)-a1*y1-a2*y2;x2=x1;x1=v;y2=y1;return y1=y})};
+const p=Math.min(60,x.length-1),e=F([...x.slice(1,p+1).reverse(),...x,...x.slice(-p-1,-1).reverse()]);return f(f(e).reverse()).reverse().slice(p,p+x.length)}
+function met(e,g){let lo=0,hi=0;for(const v of g){lo=Math.min(lo,v);hi=Math.max(hi,v)}const p=hi>-lo?1:-1;let ss=0,se=0,n=0,pe=0,pg=0,de=0,dg=0;for(let i=0;i<g.length;i++){if(!isFinite(e[i]))continue;n++;ss+=g[i]**2;se+=(g[i]-e[i])**2;pe=Math.max(pe,p*e[i]);pg=Math.max(pg,p*g[i]);if(i>4&&isFinite(e[i-5])){de=Math.max(de,p*(e[i]-e[i-5])/5);dg=Math.max(dg,p*(g[i]-g[i-5])/5)}}
+return[10*Math.log10(ss/se),Math.sqrt(se/n),100*Math.abs(de-dg)/Math.abs(dg),100*Math.abs(pe-pg)/Math.abs(pg)]}
+function sample(){let s=7;const rnd=()=>{s=(s+0x6D2B79F5)|0;let t=Math.imul(s^s>>>15,1|s);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296},g=()=>Math.sqrt(-2*Math.log(rnd()+1e-12))*Math.cos(6.2832*rnd()),S=z=>1/(1+Math.exp(-z)),w=d=>-8*S((d-10)/3)*S((55-d)/6),fs=250,N=600*fs,raw=[],truth=[];
+[6,-4.5,3,-7,5,-2.5].forEach((off,c)=>{const x=new Float64Array(N),q=new Float64Array(N);let bg=0,sp=0,amp=0;for(let i=0;i<N;i++){const t=i/fs;if(i%fs===0)bg=.4*g();if(rnd()<8e-5){sp=40;amp=rnd()<.5?-12:12}q[i]=w(t-80-40*c)+w(t-300-40*c);x[i]=q[i]+off+1.2*Math.exp(-(((((t*1.2)%1)-.5)/.02)**2))+.6*Math.sin(1.5708*t)+.7*Math.sin(6.2832*t/480+c)+bg+.3*g()+(sp-->0?amp:0)}raw.push(x);truth.push(down(q,fs,1))});
+return{raw,truth,names:[1,2,3,4,5,6].map(i=>'Ch '+i),notes:['Synthetic sample: 600 s at 250 Hz with two CSD waves, 40 s delay per channel, DC offsets, ECG, respiration, drift, spikes and background noise.']}}
+function parse(text){const lines=text.replace(/^\uFEFF/,'').split(/\r?\n/).filter(s=>s.trim());if(!lines.length)throw Error('The file is empty.');
+const bare=lines[0].replace(/"[^"]*"/g,''),d=[';','\t',','].find(x=>bare.includes(x))||';',cells=s=>{let o=s.split(d);if(s.includes('"')){o=[''];for(let i=0,q=false;i<s.length;i++){const c=s[i];if(c==='"'){if(q&&s[i+1]==='"'){o[o.length-1]+=c;i++}else q=!q}else if(c===d&&!q)o.push('');else o[o.length-1]+=c}}return o.map(c=>d===','?c.trim():c.trim().replace(/^([+-]?\d*),(\d+(e[+-]?\d+)?)$/i,'$1.$2'))},first=cells(lines[0]),head=first.some(c=>c&&!/^nan$/i.test(c)&&isNaN(+c)),names=head?first:first.map((_,i)=>'Ch '+(i+1)),rows=lines.slice(head?1:0),n=rows.length,cols=names.map(()=>new Float64Array(n));let bad=0,uneven=0;
+rows.forEach((l,i)=>{const c=cells(l);if(c.length!==names.length)uneven++;cols.forEach((a,j)=>{const v=c[j]?+c[j]:NaN;a[i]=isFinite(v)?v:NaN})});
+const skip=names.map(h=>head&&/^((t|time|timestamp)([ _]?[(\[]?(s|sec|seconds?|ms)[)\]]?)?|seconds?|samples?([ _]?(index|idx|num|number))?)$/i.test(h)),ti=names.findIndex((h,j)=>skip[j]&&!/^sample/i.test(h)),notes=[],out={raw:[],names:[],notes};
+if(skip.includes(true))notes.push('Not treated as channels: '+names.filter((_,j)=>skip[j]).join(', '));
+cols.forEach((a,j)=>{if(skip[j])return;let last=a.find(isFinite);if(last===undefined){notes.push('⚠ Dropped empty or non-numeric column: '+names[j]);return}let lo=Infinity,hi=-Infinity;for(let i=0;i<n;i++){if(isNaN(a[i])){bad++;a[i]=last}else last=a[i];lo=Math.min(lo,a[i]);hi=Math.max(hi,a[i])}if(lo===hi)notes.push('⚠ Constant channel: '+names[j]);out.raw.push(a);out.names.push(names[j])});
+if(!out.raw.length)throw Error('No numeric channel columns found.');
+if(out.raw.length>64){out.raw.length=out.names.length=64;notes.push('⚠ Only the first 64 channels are used.')}
+if(bad)notes.push(`⚠ ${bad} missing or NaN values were filled with the previous value (leading gaps with the first).`);
+if(uneven)notes.push(`⚠ ${uneven} rows had a mismatched number of columns.`);
+if(ti>=0){const t=cols[ti].subarray(0,1001),dt=med(t.slice(1).map((v,i)=>v-t[i]))/(/ms/i.test(names[ti])?1000:1);if(dt>0)out.tfs=1/dt}
+return out}
+function load(d){D=d;key='';R=[];Y=null;$('ch').replaceChildren(...d.names.map((n,i)=>new Option(n,i)));split=.5;$('cmp').checked=!!d.truth;$('span').value=1e9;$('start').value=0;compute(true)}
+async function compute(fresh){const id=++run,L=+$('L').value,r=+$('r').value,B=+$('B').value,fs=+$('fs').value;
+$('vL').textContent=L;$('vr').textContent=r;$('vB').textContent=B;$('fz').style.display=causal?'':'none';$('auto').disabled=causal;
+$('off').setAttribute('aria-pressed',!causal);$('cau').setAttribute('aria-pressed',causal);
+$('mode').textContent=causal?`Causal Sliding-Window: no future samples. The first output arrives after a ${L} s buffer, and estimates are noisier. Auto Rank is off because it reads the full epoch.`:'Low-Latency / Near-Real-Time Batch Processing (acausal): the whole epoch is used, including future samples. Baseline is the median of the first '+B+' s.';
+if(!D)return;R=[];
+const notes=[...D.notes];const say=e=>$('msg').textContent=[...notes,e].join('\n');
+const f=D.truth?250:fs,k=D.truth?1:+$('unit').value;$('fs').disabled=$('unit').disabled=!!D.truth;if(D.truth){$('fs').value=250;$('unit').value='1'}
+if(!(f>=1))return say('✖ Enter a sampling rate of at least 1 Hz.');
+if(D.tfs&&Math.abs(D.tfs-f)/f>.02)notes.push(`⚠ Time column suggests ${D.tfs.toFixed(2)} Hz, but ${f} Hz is entered.`);
+const T=Math.floor(D.raw[0].length/f+1e-9),need=Math.max(B+1,2*L);
+if(T<need){Y=null;draw();return say(`✖ Recording is ${T} s. These settings need at least ${need} s. Check the sampling rate or shorten the windows.`)}
+say('Computing…');const wait=()=>new Promise(z=>setTimeout(z));await wait();if(id!==run)return;
+if(key!==f+'|'+k){Y=D.raw.map(x=>down(x,f,k));key=f+'|'+k}
+const out=[];for(const y of Y){const base=causal?cbase(y,B,$('freeze').checked):new Float64Array(T).fill(med(y.subarray(0,B))),c=y.map((v,i)=>v-base[i]);out.push({y,base,c,clean:causal?cssa(c,L,r):ssa(c,L,r)});await wait();if(id!==run)return}
+R=out;say(`✔ ${R.length} channel(s), ${T} s at 1 Hz.`);
+$('span').max=$('start').max=T;if(fresh)$('span').value=T;draw()}
+function cv(el,h){const d=devicePixelRatio||1,w=el.clientWidth||300;el.width=w*d;el.height=h*d;el.style.height=h+'px';const g=el.getContext('2d');g.scale(d,d);g.font='11px system-ui';return[g,w]}
+function line(g,n,fx,fy,col,dash=[]){g.strokeStyle=col;g.setLineDash(dash);g.lineWidth=1.6;g.beginPath();let pen=false;for(let i=0;i<n;i++){const v=fy(i);if(!isFinite(v)){pen=false;continue}g[pen?'lineTo':'moveTo'](fx(i),v);pen=true}g.stroke();g.setLineDash([])}
+let V;
+function wave(){const[g,w]=cv($('wave'),320),i=+$('ch').value,c=R[i];if(!c)return;const T=c.y.length,span=Math.min(+$('span').value,T),t0=Math.min(+$('start').value,T-span),f=D.truth?250:+$('fs').value,k=D.truth?1:+$('unit').value,x=D.raw[i],gt=D.truth&&D.truth[i];
+let lo=Infinity,hi=-Infinity;for(let t=Math.floor(t0);t<t0+span&&t<T;t++)for(const v of[c.y[t],c.clean[t],c.base[t],gt?gt[t]:NaN])if(isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+const p=(hi-lo)*.12||1;lo-=p;hi+=p;const X=t=>42+(t-t0)/span*(w-48),H=v=>290-(v-lo)/(hi-lo)*280;V={X,T,t0,span,w,c,gt};
+g.fillStyle='#94a3b8';g.strokeStyle='#283752';for(let j=0;j<=4;j++){const v=lo+(hi-lo)*j/4,t=t0+span*j/4;g.fillRect(42,H(v),w-48,.4);g.fillText(v.toFixed(1),4,H(v)+4);g.fillText(Math.round(t)+' s',Math.min(X(t)-8,w-32),312)}g.fillText('mV',4,10);
+const on=$('cmp').checked,sx=42+split*(w-48),clip=(a,b,fn)=>{g.save();g.beginPath();g.rect(a,0,b-a,296);g.clip();fn();g.restore()};
+clip(42,on?sx:w-6,()=>{g.strokeStyle='#8b98ac';g.lineWidth=1;g.beginPath();for(let px=42;px<w-6;px++){let a=Math.floor((t0+(px-42)/(w-48)*span)*f),b=Math.min(x.length,Math.ceil((t0+(px-41)/(w-48)*span)*f)),mn=Infinity,mx=-Infinity;for(;a<b;a++){mn=Math.min(mn,x[a]*k);mx=Math.max(mx,x[a]*k)}g.moveTo(px,H(mn));g.lineTo(px,H(mx)-1)}g.globalAlpha=.65;g.stroke()});
+clip(42,w-6,()=>{line(g,T,X,t=>H(c.base[t]),'#f5a524',[6,4]);if(gt)line(g,T,X,t=>H(gt[t]),'#e6edf7',[2,4])});
+clip(on?sx:42,w-6,()=>line(g,T,X,t=>H(c.clean[t]),'#2dd4bf'));
+if(on){g.fillStyle='#e6edf7';g.fillRect(sx-1,0,2,296);g.beginPath();g.arc(sx,30,9,0,7);g.fill();g.fillText('Before',sx-46,12);g.fillText('After',sx+8,12)}
+$('lt').style.display=gt?'':'none';
+if(gt){const m=met(c.clean,gt);$('met').textContent=`Against known ground truth, ${D.names[i]}: SNR ${m[0].toFixed(1)} dB · RMSE ${m[1].toFixed(3)} mV · onset-slope error ${m[2].toFixed(1)}% · peak-amplitude error ${m[3].toFixed(1)}%`}else $('met').textContent='No ground truth for uploaded recordings, so accuracy scores are not shown.'}
+function maps(){const el=$('maps');el.replaceChildren();if(!R.length)return;const sets=[['Raw (1 Hz)',R.map(c=>c.y)],['Denoised',R.map(c=>c.clean)]];if(D.truth)sets.push(['Ground truth',D.truth]);
+let m=0;for(const a of(D.truth?D.truth:sets[1][1]))for(const v of a)if(isFinite(v))m=Math.max(m,Math.abs(v));m=m||1;$('scale').textContent=`(±${m.toFixed(2)} mV)`;
+for(const[title,A]of sets){const h=document.createElement('h3'),c=document.createElement('canvas');h.textContent=title;el.append(h,c);const C=A.length,T=A[0].length,o=document.createElement('canvas');o.width=T;o.height=C;const og=o.getContext('2d'),im=og.createImageData(T,C);
+A.forEach((a,r)=>a.forEach((v,t)=>{const z=isFinite(v)?Math.max(-1,Math.min(1,v/m)):0,to=z<0?[34,211,238]:[245,165,36],bg=isFinite(v)?[18,30,51]:[70,75,85],p=(r*T+t)*4;for(let j=0;j<3;j++)im.data[p+j]=bg[j]+(to[j]-bg[j])*Math.abs(z);im.data[p+3]=255}));og.putImageData(im,0,0);
+const H=Math.max(90,Math.min(C*22,400)),[g,w]=cv(c,H+18);g.imageSmoothingEnabled=false;g.drawImage(o,50,0,w-50,H);g.fillStyle='#94a3b8';D.names.forEach((n,i)=>{if(C<25||i%4===0)g.fillText(n.slice(0,8),0,(i+.5)*H/C+4)});g.fillText('0 s',50,H+13);g.fillText(T/2+' s',w/2,H+13);g.fillText(T+' s',w-36,H+13)}}
+let SB;
+function scree(){const c=R[+$('ch').value],[g,w]=cv($('scree'),280);if(!c)return;const L=+$('L').value,r=+$('r').value,S=hsvd(c.c,L).s,l=S.length,K=c.c.length-l+1,b=Math.min(l,K)/Math.max(l,K),tau=(.56*b**3-.95*b*b+1.82*b+1.43)*med(S),tot=S.reduce((a,v)=>a+v*v,0)||1,top=Math.max(S[0],tau)*1.05||1,bw=(w-80)/l,H=v=>250-v/top*235;let e=0;const E=S.map(v=>100*(e+=v*v)/tot);
+SV={S,tau};SB={bw,S,E};$('sh').textContent=`${l}×${K} Hankel scree plot${causal?' (full-epoch diagnostic, not used by causal output)':''}`;
+S.forEach((v,i)=>{g.fillStyle=i<r?'#2dd4bf':'#4b5b78';g.fillRect(40+i*bw,H(v),Math.max(1,bw-2),250-H(v))});
+line(g,l,i=>40+(i+.5)*bw,i=>250-E[i]*2.35,'#e6edf7');line(g,2,i=>40+i*l*bw,()=>H(tau),'#f5a524',[6,4]);line(g,2,()=>40+r*bw,i=>i*250,'#2dd4bf',[3,3]);
+g.fillStyle='#94a3b8';g.fillText(top.toFixed(1),2,18);g.fillText('σ',2,135);g.fillText('100%',w-34,18);g.fillText('0%',w-34,250);g.fillText('Singular value index 1 to '+l,40,268);g.fillStyle='#f5a524';g.fillText('τ',w-24,H(tau));g.fillStyle='#2dd4bf';g.fillText('r = '+r,44+r*bw,30);
+$('st').textContent=`τ = ${tau.toFixed(3)}; ${S.filter(v=>v>tau).length} singular value(s) exceed it. Selected r = ${r} keeps ${(E[Math.min(r,l)-1]||0).toFixed(2)}% of energy. White line: cumulative energy.`}
+function table(){const el=$('tbl');if(!D||!D.truth||!Y){el.textContent='Load the synthetic sample to compare methods. Real uploads have no ground truth.';return}
+const L=+$('L').value,r=+$('r').value,B=+$('B').value,C=Y.map(y=>{const b=med(y.subarray(0,B));return y.map(v=>v-b)}),mu=C.map(a=>a.reduce((s,v)=>s+v,0)/a.length),S=jac(C.map((a,i)=>a.map(v=>v-mu[i]))),P=C.map((a,c)=>a.map((_,t)=>mu[c]+S.o.slice(0,2).reduce((s,i)=>s+S.R[i][c]*S.W[i][t],0)));
+el.innerHTML='<table><tr><th>Method</th><th>SNR (dB)</th><th>RMSE (mV)</th><th>Slope err (%)</th><th>Peak err (%)</th></tr>'+[['Butterworth 0.05 Hz, 2nd order zero-phase',C.map(butter)],['Spatial PCA (k=2)',P],['1 Hz block-median only',C],[`Baseline-corrected SSA (L=${L}, r=${r})`,C.map(a=>ssa(a,L,r))]].map(([n,A])=>{const M=A.map((a,i)=>met(a,D.truth[i]));return`<tr><td>${esc(n)}</td>${[0,1,2,3].map(j=>`<td>${(M.reduce((s,m)=>s+m[j],0)/M.length).toFixed(j===1?3:1)}</td>`).join('')}</tr>`}).join('')+'</table><p class="m">Mean over 6 channels. All four are offline, run on the same 1 Hz data with the same '+B+' s baseline, set by the slider above. Higher SNR is better; lower is better elsewhere. This is one synthetic recording, not evidence of clinical performance.</p>'}
+function draw(){$('tip').style.display='none';document.querySelectorAll('[data-t]').forEach(s=>s.hidden=s.dataset.t!==tab);[...$('tabs').children].forEach(b=>b.setAttribute('aria-pressed',b.textContent===tab));
+if(tab==='Waveforms')wave();if(tab==='Channel-time map')maps();if(tab==='Scree plot')scree();if(tab==='Method comparison')table()}
+document.querySelectorAll('[data-t]').forEach(s=>{const b=document.createElement('button');b.textContent=s.dataset.t;b.onclick=()=>{tab=s.dataset.t;draw()};$('tabs').append(b)});
+function tip(e,t){const el=$('tip');el.textContent=t;el.style.display='block';el.style.left=Math.min(e.clientX+12,innerWidth-190)+'px';el.style.top=e.clientY+12+'px'}
+let drag=false;const W=$('wave'),px=e=>e.clientX-W.getBoundingClientRect().left;
+const move=e=>{if(!V||!R.length)return;const q=(px(e)-42)/(V.w-48);if(drag){split=Math.max(0,Math.min(1,q));wave();return}const t=Math.round(V.t0+q*V.span);if(q<0||q>1||t>=V.T)return;const f=v=>isFinite(v)?v.toFixed(3)+' mV':'buffering';tip(e,`t = ${t} s\nRaw (1 Hz): ${f(V.c.y[t])}\nBaseline: ${f(V.c.base[t])}\nDenoised: ${f(V.c.clean[t])}`+(V.gt?`\nTruth: ${f(V.gt[t])}`:''))};
+W.onpointerdown=e=>{if(V&&$('cmp').checked&&Math.abs(px(e)-(42+split*(V.w-48)))<28){drag=true;W.setPointerCapture(e.pointerId)}move(e)};W.onpointermove=move;W.onpointerup=W.onpointercancel=()=>drag=false;W.onpointerleave=$('scree').onpointerleave=()=>$('tip').style.display='none';
+$('scree').onpointermove=e=>{if(!SB)return;const i=Math.floor((e.clientX-$('scree').getBoundingClientRect().left-40)/SB.bw);if(i>=0&&i<SB.S.length)tip(e,`σ${i+1} = ${SB.S[i].toFixed(3)}\ncumulative ${SB.E[i].toFixed(2)}%`)};
+async function read(f){if(!f)return;if(f.size>20e6&&!confirmed(f))return;try{const d=parse(await f.text());if(f.size>20e6)d.notes.push('⚠ File exceeds 20 MB; processing may be slow.');load(d)}catch(e){$('msg').textContent='✖ '+e.message}}
+let big;function confirmed(f){if(big===f.name+f.size)return true;big=f.name+f.size;$('msg').textContent=`⚠ ${(f.size/1e6).toFixed(0)} MB exceeds the 20 MB guide and may freeze the tab. Choose the same file again to load it anyway.`;return false}
+const dz=$('drop');dz.onclick=()=>$('file').click();dz.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('file').click()}};$('file').onchange=e=>{read(e.target.files[0]);e.target.value=''};
+dz.ondragover=e=>{e.preventDefault();dz.classList.add('on')};dz.ondragleave=()=>dz.classList.remove('on');dz.ondrop=e=>{e.preventDefault();dz.classList.remove('on');read(e.dataTransfer.files[0])};
+$('sample').onclick=()=>{$('msg').textContent='Generating sample…';setTimeout(()=>load(sample()),30)};
+let tm;const later=()=>{run++;R=[];clearTimeout(tm);tm=setTimeout(compute,200)};
+for(const i of['L','r','B'])$(i).oninput=()=>{$('v'+i).textContent=$(i).value;later()};$('fs').onchange=$('unit').onchange=$('freeze').onchange=later;
+$('off').onclick=()=>{causal=false;compute()};$('cau').onclick=()=>{causal=true;compute()};
+for(const i of['ch','span','start','cmp'])$(i).oninput=draw;
+$('auto').onclick=()=>{const c=R[+$('ch').value];if(!c)return;const S=hsvd(c.c,+$('L').value),s=S.s,l=s.length,K=c.c.length-l+1,b=Math.min(l,K)/Math.max(l,K),n=s.filter(v=>v>(.56*b**3-.95*b*b+1.82*b+1.43)*med(s)).length;$('r').value=Math.max(1,Math.min(10,n));compute().then(()=>{if(n>10||n<1)$('msg').textContent+=`\n⚠ Gavish-Donoho gives rank ${n} for this channel; limited to ${$('r').value}.`})};
+let dl=null;window.claude?.use('downloads').then(d=>dl=d);
+$('dl').onclick=async()=>{if(!R.length){$('dm').textContent='Load data first.';return}const q=s=>'"'+String(s).replace(/"/g,'""')+'"',csv=['time_s,'+D.names.map(q).join(',')];for(let t=0;t<R[0].y.length;t++)csv.push(t+','+R.map(c=>isFinite(c.clean[t])?c.clean[t].toFixed(6):'').join(','));const data=new Blob([csv.join('\n')],{type:'text/csv'}),filename=causal?'cleaned_causal.csv':'cleaned_offline.csv';
+try{if(dl)await dl.save({filename,data});else if(!window.claude){const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}else throw 0;$('dm').textContent='Export requested.'}catch{$('dm').textContent='The download was declined or is unavailable in this view.'}};
+addEventListener('resize',draw);compute();draw();$('sample').click();
+</script></body></html>
